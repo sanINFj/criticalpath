@@ -59,28 +59,28 @@ The model library should eventually support:
 ## Planned implementation sequence
 
 ### Milestone 1 — contracts and safe model storage
-- [x] Add shared device-model types and metadata validation.
-- [ ] Add managed import, persistence, and deletion in the Electron main process.
-- [ ] Add unit tests for metadata and path validation.
+- [x] Add shared device-model types and metadata validation (`src/shared/deviceModels.ts`).
+- [x] Add pure Verilog-A and SPICE header parser (`src/shared/verilogAParser.ts`).
+- [x] Add managed import, persistence, auto-registered bundled OSDI models, export bundles, and deletion in the Electron main process (`src/main/deviceModelService.ts`).
+- [x] Add unit tests for metadata, parser, and path traversal validation (`tests/simulation/test_device_models.ts`).
 
 ### Milestone 2 — Verilog-A compiler integration
-- [ ] Detect OpenVAF and report its version/availability.
-- [ ] Compile `.va` files to OSDI in a controlled working directory.
-- [ ] Persist diagnostics and compilation status.
-- [ ] Add a small known-good Verilog-A test model and compile smoke test.
+- [x] Detect OpenVAF and report its version/availability (`getOpenvafStatus` / `getDeviceToolchainStatus`).
+- [x] Compile `.va` files to OSDI in a controlled working directory with `shell: false`, timeout, and load verification.
+- [x] Persist diagnostics and compilation status.
+- [ ] Run live OpenVAF compile smoke test on a machine with OpenVAF installed.
 
 ### Milestone 3 — ngspice integration
-- [ ] Load OSDI artifacts before circuit analysis.
-- [ ] Resolve model names and ordered terminals into generated netlists.
-- [ ] Verify DC operating point, DC sweep, and transient analyses with a test
-      circuit.
-- [ ] Keep native SPICE model support working.
+- [x] Load OSDI artifacts via unquoted `pre_osdi` staged in `tmpDir` inside `.control` with explicit ASCII `write output.raw` (`src/main/spiceRunner.ts`).
+- [x] Resolve model names and ordered terminals into generated netlists (`N`-prefixed instances in `src/renderer/src/utils/spiceNetlist.ts`).
+- [x] Verify bundled `.osdi` models load and simulate in bundled `ngspice-44.2` (`r2_cmc`, `BSIMCMG`, `bsim480`/`bsim4va`, `PSPNQS103VA`, `asmhemt`, etc.).
+- [x] Keep native SPICE model support working.
 
 ### Milestone 4 — application workflow
-- [ ] Add a Device Models workspace for import, edit, compile, and inspect.
-- [ ] Add custom devices to the existing component library.
-- [ ] Map schematic pins and instance parameters to the selected model.
-- [ ] Show compilation and simulation errors with actionable diagnostics.
+- [x] Add Device Models & Verilog-A Workbench modal (`src/renderer/src/components/DeviceModelsModal.tsx`) for import, edit, compile, characterize (Plotly I–V + metric extraction), and portable export.
+- [x] Add `custom-device` dynamic multi-terminal schematic component (`src/renderer/src/components/schematic/SchematicNode.tsx`).
+- [x] Wire toolbar button, placement handler, and AI Copilot integration (`src/renderer/src/App.tsx`, `src/main/aiRunner.ts`).
+- [ ] Run `npm install && npm run build` and end-to-end Electron UI verification on the user's machine.
 
 ## Design constraints
 

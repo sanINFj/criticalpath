@@ -53,6 +53,7 @@ export type ComponentType =
   | 'ground'
   | 'vcc'
   | 'generic'
+  | 'custom-device'
   | 'net-label'
 
 export interface Pin {

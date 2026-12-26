@@ -48,6 +48,8 @@ import {
   getComponentObstacles
 } from './utils/wireRouter'
 import ComponentLibraryModal, { type ComponentItem } from './components/ComponentLibraryModal'
+import DeviceModelsModal from './components/DeviceModelsModal'
+import type { DeviceModelRecord } from '../../shared/deviceModels'
 import ConfigureAnalysisModal, {
   type AnalysisConfig,
   DEFAULT_ANALYSIS_CONFIG
@@ -1636,6 +1638,8 @@ function SchematicEditor() {
   const [zoomLevel, setZoomLevel] = useState(100)
 
   const [isLibraryOpen, setIsLibraryOpen] = useState(false)
+  const [isDeviceModelsOpen, setIsDeviceModelsOpen] = useState(false)
+  const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null)
   const [propertiesModalNode, setPropertiesModalNode] = useState<Node<SchematicNodeData> | null>(
     null
   )
@@ -6257,6 +6261,23 @@ function SchematicEditor() {
             <span className="tb-lib-text">{t('toolbar.component')}</span>
             <kbd className="tb-lib-kbd">F2</kbd>
           </button>
+          <button
+            className={`tb-btn tb-btn-library ${isDeviceModelsOpen ? 'active' : ''}`}
+            onClick={() => {
+              hideTooltip()
+              setIsDeviceModelsOpen(true)
+            }}
+            onMouseEnter={(e) =>
+              showTooltip(e, 'Device Models & Verilog-A Workbench (OSDI / I-V / Export)')
+            }
+            onMouseLeave={hideTooltip}
+            aria-label="Device Models"
+            style={{ marginLeft: 4 }}
+          >
+            <span className="tb-lib-text" style={{ color: '#4338ca', fontWeight: 700 }}>
+              VA Models
+            </span>
+          </button>
         </div>
 
         <div className="tb-divider" />
@@ -7307,6 +7328,45 @@ function SchematicEditor() {
         onLocateComponent={locateComponent}
       />
 
+      {/* Device Models & Verilog-A / OSDI Workbench Modal */}
+      <DeviceModelsModal
+        isOpen={isDeviceModelsOpen}
+        onClose={() => setIsDeviceModelsOpen(false)}
+        onPlaceInSchematic={(model: DeviceModelRecord, paramOverrides) => {
+          const existingCount = nodes.filter((n) => n.data?.type === 'custom-device').length
+          const prefix = model.format === 'verilog-a' ? 'N' : 'X'
+          const label = `${prefix}${existingCount + 1}`
+          const id = `custom_${model.id}_${Date.now()}`
+          const newNode: Node<SchematicNodeData> = {
+            id,
+            type: 'schematic',
+            position: {
+              x: 240 + (existingCount % 5) * 40,
+              y: 180 + (existingCount % 5) * 30
+            },
+            data: {
+              label,
+              type: 'custom-device',
+              value: model.modelName,
+              rotation: 0,
+              properties: {
+                deviceModelId: model.id,
+                modelName: model.modelName,
+                modelFormat: model.format,
+                osdiFile: model.compiledPath,
+                terminals: [...model.terminals].sort((a, b) => a.order - b.order),
+                modelParams: paramOverrides || {}
+              }
+            }
+          }
+          setNodes((curr) => [...curr, newNode])
+        }}
+        onAskAi={(prompt) => {
+          setPendingAiPrompt(prompt)
+          setIsAiAssistantOpen(true)
+        }}
+      />
+
       {/* Operating Point Analysis (.op) Results Modal */}
       <OperatingPointModal
         isOpen={isOperatingPointModalOpen}
@@ -7327,6 +7387,8 @@ function SchematicEditor() {
       <AiCircuitAssistant
         isOpen={isAiAssistantOpen}
         onClose={() => setIsAiAssistantOpen(false)}
+        initialPrompt={pendingAiPrompt}
+        onPromptConsumed={() => setPendingAiPrompt(null)}
         context={(() => {
           const compNodes = nodes.filter((n) => n.type !== 'junction' && n.data?.type !== undefined)
           const isEmpty = compNodes.length === 0

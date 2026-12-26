@@ -12,7 +12,20 @@ const api = {
   saveFile: (payload: { filePath?: string | null; content: string; defaultPath?: string }) =>
     ipcRenderer.invoke('file:save', payload),
   confirmClose: (filename: string) => ipcRenderer.invoke('file:confirmClose', filename),
-  aiChat: (payload: any) => ipcRenderer.invoke('ai:chat', payload)
+  aiChat: (payload: any) => ipcRenderer.invoke('ai:chat', payload),
+  deviceModels: {
+    list: () => ipcRenderer.invoke('deviceModels:list'),
+    get: (id: string) => ipcRenderer.invoke('deviceModels:get', id),
+    toolchain: () => ipcRenderer.invoke('deviceModels:toolchain'),
+    importModel: (input: any) => ipcRenderer.invoke('deviceModels:import', input),
+    saveSource: (id: string, sourceCode: string, name?: string) =>
+      ipcRenderer.invoke('deviceModels:saveSource', { id, sourceCode, name }),
+    deleteModel: (id: string) => ipcRenderer.invoke('deviceModels:delete', id),
+    compile: (id: string) => ipcRenderer.invoke('deviceModels:compile', id),
+    characterize: (req: any) => ipcRenderer.invoke('deviceModels:characterize', req),
+    exportBundle: (id: string) => ipcRenderer.invoke('deviceModels:exportBundle', id),
+    pickSourceFile: () => ipcRenderer.invoke('deviceModels:pickSourceFile')
+  }
 }
 
 // Use `contextBridge` APIs to expose Electron APIs to

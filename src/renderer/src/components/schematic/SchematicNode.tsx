@@ -55,6 +55,7 @@ export type SchematicComponentType =
   | 'ground'
   | 'vcc'
   | 'generic'
+  | 'custom-device'
   | 'net-label'
   | 'port-in'
   | 'port-out'
@@ -84,6 +85,13 @@ export interface DeviceElectricalProperties {
   area?: string
   off?: boolean
   model?: string
+  // Custom Verilog-A / OSDI / SPICE Device Model reference
+  deviceModelId?: string
+  modelName?: string
+  modelFormat?: 'verilog-a' | 'spice'
+  osdiFile?: string
+  terminals?: Array<{ id: string; name: string; order: number }>
+  modelParams?: Record<string, string | number>
   // Generic / Custom
   [key: string]: unknown
 }
@@ -289,6 +297,47 @@ export function getLabelLayout(
       gap: 1
     }
   }
+}
+
+/**
+ * Compute pin layout for a node instance, supporting variable-count ordered terminals
+ * on `custom-device` Verilog-A / SPICE compact-model nodes while staying 100% compatible
+ * with built-in fixed-pin components.
+ */
+export function getNodePins(data?: SchematicNodeData): PinDef[] {
+  if (!data) return getComponentPins('generic')
+  if (data.type === 'custom-device') {
+    const rawTerms = data.properties?.terminals
+    if (Array.isArray(rawTerms) && rawTerms.length > 0) {
+      const sorted = [...rawTerms].sort((a, b) => a.order - b.order)
+      const leftCount = Math.ceil(sorted.length / 2)
+      const rightCount = sorted.length - leftCount
+      return sorted.map((t, idx) => {
+        if (sorted.length === 2) {
+          return {
+            id: t.id,
+            name: t.name,
+            x: idx === 0 ? 0 : 120,
+            y: 40
+          }
+        }
+        if (idx < leftCount) {
+          const y = Math.round(((idx + 1) / (leftCount + 1)) * 80)
+          return { id: t.id, name: t.name, x: 0, y }
+        }
+        const rIdx = idx - leftCount
+        const y = Math.round(((rIdx + 1) / (rightCount + 1)) * 80)
+        return { id: t.id, name: t.name, x: 120, y }
+      })
+    }
+    return [
+      { id: 'd', name: 'D', x: 0, y: 27 },
+      { id: 'g', name: 'G', x: 0, y: 53 },
+      { id: 's', name: 'S', x: 120, y: 27 },
+      { id: 'b', name: 'B', x: 120, y: 53 }
+    ]
+  }
+  return getComponentPins(data.type)
 }
 
 export function getComponentPins(type: SchematicComponentType): PinDef[] {
@@ -2157,6 +2206,7 @@ export function renderSymbol(
           </text>
         </svg>
       )
+    case 'custom-device':
     case 'generic':
     default:
       return <GenericSymbol />
@@ -2246,8 +2296,135 @@ export default function SchematicNode({
     )
   }
 
+  if (data.type === 'custom-device') {
+    const rotation = data.rotation ?? 0
+    const pins = getNodePins(data)
+    const isVa = data.properties?.modelFormat !== 'spice'
+    const modName = String(data.properties?.modelName || data.value || 'MODEL')
+    const badge = isVa ? 'VA/OSDI' : 'SPICE'
+    return (
+      <div
+        className="schematic-node-component comp-type-custom-device"
+        data-comp-type="custom-device"
+        style={{
+          position: 'relative',
+          width: 120,
+          height: 80,
+          boxSizing: 'border-box',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'transparent',
+          userSelect: 'none',
+          outline: selected ? '1px dashed #4f46e5' : 'none',
+          borderRadius: 4
+        }}
+      >
+        <svg width="120" height="80" viewBox="0 0 120 80" style={{ overflow: 'visible' }}>
+          {/* Device body */}
+          <rect
+            x="18"
+            y="10"
+            width="84"
+            height="60"
+            rx="6"
+            fill="#eef2ff"
+            stroke={selected ? '#4338ca' : '#4f46e5'}
+            strokeWidth={selected ? 2.2 : 1.7}
+          />
+          <rect x="24" y="16" width="44" height="13" rx="3" fill={isVa ? '#4f46e5' : '#0284c7'} />
+          <text
+            x="46"
+            y="25.5"
+            textAnchor="middle"
+            fontSize="7.5"
+            fontWeight="700"
+            fill="#ffffff"
+            fontFamily="Consolas, monospace"
+          >
+            {badge}
+          </text>
+          <text
+            x="60"
+            y="45"
+            textAnchor="middle"
+            fontSize="9.5"
+            fontWeight="700"
+            fill="#1e1b4b"
+            fontFamily="Consolas, monospace"
+          >
+            {modName.length > 11 ? `${modName.slice(0, 10)}…` : modName}
+          </text>
+          <text
+            x="60"
+            y="60"
+            textAnchor="middle"
+            fontSize="8.5"
+            fontWeight="600"
+            fill="#4338ca"
+            fontFamily="Segoe UI, sans-serif"
+          >
+            {data.label}
+          </text>
+          {/* Leads and ordered pin labels */}
+          {pins.map((pin) => {
+            const isLeft = pin.x === 0
+            return (
+              <g key={pin.id}>
+                <line
+                  x1={isLeft ? 0 : 102}
+                  y1={pin.y}
+                  x2={isLeft ? 18 : 120}
+                  y2={pin.y}
+                  stroke="#334155"
+                  strokeWidth="1.6"
+                />
+                <text
+                  x={isLeft ? 22 : 98}
+                  y={pin.y + 3}
+                  textAnchor={isLeft ? 'start' : 'end'}
+                  fontSize="7.5"
+                  fontWeight="700"
+                  fill="#312e81"
+                  fontFamily="Consolas, monospace"
+                >
+                  {pin.name}
+                </text>
+              </g>
+            )
+          })}
+        </svg>
+        {pins.map((pin) => {
+          const rotPos = getRotatedPinPos(pin, rotation)
+          const pinColor = data.pinHighlightColors?.[pin.id]
+          const isPinHighlighted = Boolean(pinColor) || data.highlightedPins?.includes(pin.id)
+          const activeColor = pinColor || '#4f46e5'
+          return (
+            <Handle
+              key={pin.id}
+              type="source"
+              position={rotPos.handlePos}
+              id={pin.id}
+              isConnectable={isConnectable}
+              style={{
+                width: isPinHighlighted ? 10 : 8,
+                height: isPinHighlighted ? 10 : 8,
+                top: rotPos.y,
+                left: rotPos.x,
+                transform: 'translate(-50%, -50%)',
+                background: isPinHighlighted ? activeColor : selected ? '#4f46e5' : '#1e1b4b',
+                border: '1.5px solid #ffffff',
+                zIndex: 12
+              }}
+            />
+          )
+        })}
+      </div>
+    )
+  }
+
   const rotation = data.rotation ?? 0
-  const pins = getComponentPins(data.type)
+  const pins = getNodePins(data)
   const isNetOrPort =
     data.type === 'net-label' ||
     data.type === 'port-in' ||

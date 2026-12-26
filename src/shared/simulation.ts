@@ -31,5 +31,7 @@ export interface NgspiceEngineStatus {
   available: boolean
   executablePath?: string
   version?: string
+  osdiSupported?: boolean
+  bundledOsdiModels?: string[]
   error?: string
 }

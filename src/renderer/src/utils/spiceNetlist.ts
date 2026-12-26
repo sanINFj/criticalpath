@@ -1,6 +1,6 @@
 import type { Node, Edge } from 'reactflow'
 import {
-  getComponentPins,
+  getNodePins,
   getRotatedPinPos,
   isDigitalLogicComponent,
   type SchematicComponentType,
@@ -140,8 +140,7 @@ export function getExactPinCoord(
     return { x: node.position.x + 4, y: node.position.y + 4 }
   }
 
-  const compType = (node.data?.type ?? 'generic') as SchematicComponentType
-  const pins = getComponentPins(compType)
+  const pins = getNodePins(node.data)
   const targetPin = pins.find((p) => p.id === pinId) || pins[0]
   if (!targetPin) {
     return { x: node.position.x + 60, y: node.position.y + 40 }
@@ -181,8 +180,7 @@ export function resolveEdgeEndpoint(
     return { key: `junc:${node.id}` }
   }
 
-  const compType = (node.data?.type ?? 'generic') as SchematicComponentType
-  const pins = getComponentPins(compType)
+  const pins = getNodePins(node.data)
   if (pins.length === 0) return null
   if (pins.length === 1) return { key: `${node.id}:${pins[0].id}`, pinId: pins[0].id }
 
@@ -931,7 +929,7 @@ export function generateSpiceNetlist(
 
   compNodes.forEach((node) => {
     const type = node.data.type as SchematicComponentType
-    const pins = getComponentPins(type)
+    const pins = getNodePins(node.data)
     pins.forEach((pin) => {
       const pKey = `${node.id}:${pin.id}`
       ds.makeSet(pKey)
@@ -1221,7 +1219,7 @@ export function generateSpiceNetlist(
   const nodePinNetMap: Record<string, Record<string, string>> = {}
   compNodes.forEach((node) => {
     nodePinNetMap[node.id] = {}
-    const pins = getComponentPins(node.data.type as SchematicComponentType)
+    const pins = getNodePins(node.data)
     pins.forEach((p) => {
       nodePinNetMap[node.id][p.id] = getPinNet(node.id, p.id)
     })
@@ -1306,7 +1304,7 @@ export function generateSpiceNetlist(
       return
     }
 
-    const pins = getComponentPins(type)
+    const pins = getNodePins(node.data)
     const disconnectedPins: PinDef[] = []
 
     pins.forEach((pin) => {
@@ -1330,6 +1328,7 @@ export function generateSpiceNetlist(
       type === 'nmos' ||
       type === 'pmos' ||
       type === 'opamp' ||
+      type === 'custom-device' ||
       isDigitalLogicComponent(type)
 
     if (disconnectedPins.length > 0) {
@@ -2151,6 +2150,52 @@ export function generateSpiceNetlist(
         return
       }
       netlistLines.push(c)
+    })
+    netlistLines.push(``)
+  }
+
+  // Section 4.7: Custom Verilog-A / OSDI & Managed SPICE Compact Device Models
+  const customDeviceNodes = compNodes.filter(
+    (n) => n.data.type === 'custom-device' && !isolatedNodeIds.has(n.id)
+  )
+  if (customDeviceNodes.length > 0) {
+    netlistLines.push(`* --- Custom Verilog-A / OSDI & Compact Device Models ---`)
+    const emittedOsdi = new Set<string>()
+    const emittedInstModels = new Set<string>()
+
+    customDeviceNodes.forEach((node) => {
+      const props = node.data.properties || {}
+      const label = (node.data.label || node.id).replace(/[^A-Za-z0-9_]/g, '')
+      const modelFormat = props.modelFormat === 'spice' ? 'spice' : 'verilog-a'
+      const vaModule = String(props.modelName || node.data.value || 'custom_model').trim()
+      const osdiFile = props.osdiFile ? String(props.osdiFile).trim() : ''
+      const orderedTerms = Array.isArray(props.terminals)
+        ? [...props.terminals].sort((a, b) => a.order - b.order)
+        : []
+      const nets = orderedTerms.map((t) => getPinNet(node.id, t.id))
+      const rawParams =
+        props.modelParams && typeof props.modelParams === 'object' ? props.modelParams : {}
+      const paramStr = Object.entries(rawParams)
+        .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_$]*$/.test(k) && String(v).trim() !== '')
+        .map(([k, v]) => `${k}=${String(v).trim()}`)
+        .join(' ')
+
+      if (modelFormat === 'verilog-a') {
+        if (osdiFile && !emittedOsdi.has(osdiFile)) {
+          emittedOsdi.add(osdiFile)
+          netlistLines.push(`pre_osdi ${osdiFile}`)
+        }
+        const instModelName = `${vaModule}_${label}_mod`
+        if (!emittedInstModels.has(instModelName)) {
+          emittedInstModels.add(instModelName)
+          netlistLines.push(`.model ${instModelName} ${vaModule}${paramStr ? ` ${paramStr}` : ''}`)
+        }
+        const prefix = /^N/i.test(label) ? label : `N${label}`
+        netlistLines.push(`${prefix} ${nets.join(' ')} ${instModelName}`)
+      } else {
+        const prefix = /^[XM]/i.test(label) ? label : `X${label}`
+        netlistLines.push(`${prefix} ${nets.join(' ')} ${vaModule}${paramStr ? ` ${paramStr}` : ''}`)
+      }
     })
     netlistLines.push(``)
   }

@@ -7,6 +7,17 @@ import icon from '../../resources/icon.png?asset'
 
 import { runNgspiceSimulation, stopNgspiceSimulation, getNgspiceStatus } from './spiceRunner'
 import { executeAiChat } from './aiRunner'
+import {
+  listDeviceModels,
+  getDeviceModel,
+  importDeviceModel,
+  saveDeviceModelSource,
+  deleteDeviceModel,
+  compileVerilogAModel,
+  getDeviceToolchainStatus,
+  characterizeDeviceModel,
+  exportDeviceModelBundle
+} from './deviceModelService'
 
 function createWindow(): void {
   // Create the browser window.
@@ -77,6 +88,57 @@ app.whenReady().then(() => {
   // AI Circuit Assistant IPC Handler
   ipcMain.handle('ai:chat', async (_event, payload) => {
     return executeAiChat(payload)
+  })
+
+  // Device Model Library, OpenVAF Compiler, Characterization & Export IPC Handlers
+  ipcMain.handle('deviceModels:list', async () => listDeviceModels())
+  ipcMain.handle('deviceModels:get', async (_event, id: string) => getDeviceModel(id))
+  ipcMain.handle('deviceModels:toolchain', async () => getDeviceToolchainStatus())
+  ipcMain.handle('deviceModels:import', async (_event, input) => importDeviceModel(input))
+  ipcMain.handle(
+    'deviceModels:saveSource',
+    async (_event, payload: { id: string; sourceCode: string; name?: string }) =>
+      saveDeviceModelSource(payload.id, payload.sourceCode, payload.name)
+  )
+  ipcMain.handle('deviceModels:delete', async (_event, id: string) => deleteDeviceModel(id))
+  ipcMain.handle('deviceModels:compile', async (_event, id: string) => compileVerilogAModel(id))
+  ipcMain.handle('deviceModels:characterize', async (_event, req) => characterizeDeviceModel(req))
+  ipcMain.handle('deviceModels:exportBundle', async (event, id: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const result = await dialog.showOpenDialog(win!, {
+      title: 'Choose Folder to Export Portable Device Model Bundle',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { success: false, canceled: true }
+    }
+    return exportDeviceModelBundle(id, result.filePaths[0])
+  })
+  ipcMain.handle('deviceModels:pickSourceFile', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const result = await dialog.showOpenDialog(win!, {
+      title: 'Import Verilog-A or SPICE Device Model',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Verilog-A Model (*.va, *.vams)', extensions: ['va', 'vams'] },
+        { name: 'SPICE Model / Library (*.lib, *.mod, *.cir, *.sp)', extensions: ['lib', 'mod', 'cir', 'sp'] },
+        { name: 'All Files (*.*)', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true }
+    }
+    const filePath = result.filePaths[0]
+    try {
+      const content = await fs.promises.readFile(filePath, 'utf-8')
+      return {
+        canceled: false,
+        filename: filePath.split(/[\\/]/).pop() || 'model.va',
+        content
+      }
+    } catch (err: any) {
+      return { canceled: false, error: err?.message || 'Failed to read selected model file.' }
+    }
   })
 
   // File & Project Management IPC Handlers

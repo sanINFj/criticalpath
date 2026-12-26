@@ -6,7 +6,7 @@ import type { Node } from 'reactflow'
 import {
   type SchematicComponentType,
   type SchematicNodeData,
-  getComponentPins,
+  getNodePins,
   type PinDef,
   isDigitalLogicComponent
 } from './schematic/SchematicNode'
@@ -732,6 +732,11 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
   const [bjtIc, setBjtIc] = useState('')
   const [bjtOff, setBjtOff] = useState(false)
 
+  // Custom Verilog-A / OSDI / SPICE per-instance parameter overrides
+  const [customModelParams, setCustomModelParams] = useState<Array<{ key: string; value: string }>>(
+    []
+  )
+
   // Initialize draft when node opens or changes
   useEffect(() => {
     if (!node || !isOpen) return
@@ -782,6 +787,18 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
     setBjtM(devProps.m || '1')
     setBjtIc(devProps.ic || '')
     setBjtOff(Boolean(devProps.off))
+
+    const rawModelParams = devProps.modelParams
+    if (rawModelParams && typeof rawModelParams === 'object') {
+      setCustomModelParams(
+        Object.entries(rawModelParams as Record<string, string | number>).map(([k, v]) => ({
+          key: k,
+          value: String(v)
+        }))
+      )
+    } else {
+      setCustomModelParams([])
+    }
 
     if (compType === 'spice-directive') {
       setDirectiveText(rawVal || '.op')
@@ -1051,6 +1068,16 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
         updatedProps.m = bjtM.trim() || '1'
         updatedProps.ic = bjtIc.trim()
         updatedProps.off = bjtOff
+      } else if (compType === 'custom-device') {
+        const nextParams: Record<string, string> = {}
+        customModelParams.forEach(({ key, value }) => {
+          const cleanKey = key.trim()
+          const cleanVal = value.trim()
+          if (cleanKey && cleanVal !== '') {
+            nextParams[cleanKey] = cleanVal
+          }
+        })
+        updatedProps.modelParams = nextParams
       }
 
       onApply(node.id, {
@@ -1098,7 +1125,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
     compType !== 'junction' && MODEL_COMPONENTS.has(compType as SchematicComponentType)
 
   const pins: PinDef[] =
-    compType !== 'junction' ? getComponentPins(compType as SchematicComponentType) : []
+    compType !== 'junction' ? getNodePins(node?.data) : []
 
   const friendlyName = getFriendlyTypeName(compType)
   const categoryName = getComponentCategory(compType)
@@ -2301,6 +2328,84 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               </div>
             </div>
           </fieldset>
+
+          {/* Section 3.5: Custom Verilog-A / OSDI Instance Parameter Overrides */}
+          {compType === 'custom-device' && (
+            <fieldset className="comp-prop-win-fieldset">
+              <legend className="comp-prop-win-legend">
+                Compact Device Model Overrides ({String(node?.data?.properties?.modelFormat || 'verilog-a').toUpperCase()})
+              </legend>
+              <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 8, lineHeight: 1.4 }}>
+                Module: <code>{String(node?.data?.properties?.modelName || node?.data?.value || '')}</code>
+                {node?.data?.properties?.osdiFile ? (
+                  <>
+                    {' '}
+                    | OSDI: <code>{String(node.data.properties.osdiFile)}</code>
+                  </>
+                ) : null}
+                <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                  Edits apply only to this schematic instance and never modify the library master model.
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {customModelParams.map((row, idx) => (
+                  <div key={idx} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      className="comp-prop-win-input"
+                      style={{ flex: 1, fontFamily: 'Consolas, monospace' }}
+                      placeholder="Param (e.g. L)"
+                      value={row.key}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setCustomModelParams((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, key: val } : item))
+                        )
+                        setIsDirty(true)
+                      }}
+                    />
+                    <span style={{ color: '#64748b', fontSize: 12 }}>=</span>
+                    <input
+                      className="comp-prop-win-input"
+                      style={{ flex: 1, fontFamily: 'Consolas, monospace' }}
+                      placeholder="Value (e.g. 30e-9)"
+                      value={row.value}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setCustomModelParams((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, value: val } : item))
+                        )
+                        setIsDirty(true)
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="comp-prop-win-btn"
+                      style={{ minWidth: 28, padding: '2px 6px' }}
+                      onClick={() => {
+                        setCustomModelParams((prev) => prev.filter((_, i) => i !== idx))
+                        setIsDirty(true)
+                      }}
+                      title="Remove parameter override"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                <div>
+                  <button
+                    type="button"
+                    className="comp-prop-win-btn"
+                    onClick={() => {
+                      setCustomModelParams((prev) => [...prev, { key: '', value: '' }])
+                      setIsDirty(true)
+                    }}
+                  >
+                    + Add Parameter
+                  </button>
+                </div>
+              </div>
+            </fieldset>
+          )}
 
           {/* Section 4: Terminals & Net Connectivity */}
           {pins.length > 0 && (

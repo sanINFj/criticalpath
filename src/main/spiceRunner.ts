@@ -136,13 +136,56 @@ export function findNgspiceExecutable(): string | null {
 }
 
 /**
- * Returns the status, version, and path of the local ngspice simulation engine.
+ * Locate the bundled ngspice lib/ngspice directory that hosts precompiled .osdi models.
+ */
+export function findBundledOsdiDirectory(): string | null {
+  const exePath = findNgspiceExecutable()
+  if (exePath) {
+    const candidate = path.resolve(path.dirname(exePath), '..', 'lib', 'ngspice')
+    if (fs.existsSync(candidate)) {
+      return candidate
+    }
+  }
+  const appRoot = app ? app.getAppPath() : process.cwd()
+  const resourcesPath = (process as any).resourcesPath || ''
+  const roots = [resourcesPath, process.cwd(), path.resolve(__dirname, '../..'), appRoot].filter(
+    Boolean
+  )
+  for (const root of roots) {
+    const candidate = path.join(root, 'simulation', 'ngspice', 'Spice64', 'lib', 'ngspice')
+    if (fs.existsSync(candidate)) {
+      return candidate
+    }
+  }
+  return null
+}
+
+/**
+ * List precompiled .osdi Verilog-A compact model libraries bundled with ngspice.
+ */
+export function listBundledOsdiModels(): string[] {
+  const osdiDir = findBundledOsdiDirectory()
+  if (!osdiDir) return []
+  try {
+    return fs
+      .readdirSync(osdiDir)
+      .filter((f) => f.toLowerCase().endsWith('.osdi'))
+      .sort((a, b) => a.localeCompare(b))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Returns the status, version, OSDI capability, and path of the local ngspice simulation engine.
  */
 export function getNgspiceStatus(): NgspiceEngineStatus {
   const exePath = findNgspiceExecutable()
   if (!exePath) {
     return {
       available: false,
+      osdiSupported: false,
+      bundledOsdiModels: [],
       error:
         'ngspice executable not found. Place the engine in simulation/ngspice/Spice64/bin or ensure ngspice is in your PATH.'
     }
@@ -159,16 +202,71 @@ export function getNgspiceStatus(): NgspiceEngineStatus {
         .split(/\r?\n/)
         .find((l) => l.includes('ngspice-') || l.includes('Circuit level simulation'))
       cachedVersion = firstLine ? firstLine.replace(/\*+/g, '').trim() : 'ngspice (verified)'
-    } catch (e: any) {
+    } catch {
       cachedVersion = 'ngspice (detected)'
     }
   }
 
+  const bundledOsdiModels = listBundledOsdiModels()
+  const versionMatch = cachedVersion.match(/ngspice-(\d+)/i)
+  const majorVersion = versionMatch ? parseInt(versionMatch[1], 10) : 0
+  const osdiSupported = majorVersion >= 39 || bundledOsdiModels.length > 0
+
   return {
     available: true,
     executablePath: exePath,
-    version: cachedVersion
+    version: cachedVersion,
+    osdiSupported,
+    bundledOsdiModels
   }
+}
+
+/**
+ * Smoke-test that a compiled .osdi file actually loads inside ngspice and registers
+ * the expected Verilog-A module name with the declared terminal count.
+ */
+export async function testOsdiModelLoad(
+  osdiPath: string,
+  moduleName: string,
+  terminalCount: number = 2,
+  timeoutMs: number = 10000
+): Promise<{ success: boolean; error?: string; stdout: string; stderr: string }> {
+  if (!osdiPath || !fs.existsSync(osdiPath)) {
+    return {
+      success: false,
+      error: `OSDI artifact not found: ${osdiPath}`,
+      stdout: '',
+      stderr: ''
+    }
+  }
+  const safeNodes = Array.from({ length: Math.max(1, terminalCount) }, (_, i) =>
+    i === terminalCount - 1 ? '0' : 'n_probe'
+  ).join(' ')
+  const netlist = [
+    '* OSDI Load Smoke Test',
+    `pre_osdi ${osdiPath}`,
+    'v_probe n_probe 0 0.5',
+    `.model m_probe ${moduleName}`,
+    `n_probe ${safeNodes} m_probe`,
+    '.op',
+    '.end'
+  ].join('\n')
+
+  const result = await runNgspiceSimulation(netlist, 'op', timeoutMs)
+  const combined = `${result.stdout}\n${result.stderr}`
+  const loadFailed =
+    /error opening osdi lib|couldn't be loaded|unknown model type|incorrect model type|could not find a valid modelname/i.test(
+      combined
+    )
+  if (loadFailed || (result.exitCode !== 0 && result.exitCode !== null)) {
+    return {
+      success: false,
+      error: result.error || 'ngspice failed to load or instantiate the OSDI model.',
+      stdout: result.stdout,
+      stderr: result.stderr
+    }
+  }
+  return { success: true, stdout: result.stdout, stderr: result.stderr }
 }
 
 /**
@@ -435,8 +533,13 @@ export function parseAsciiRaw(rawText: string): {
 }
 
 /**
- * Resolves external .include and .lib files, converting relative paths to
- * absolute paths and staging files in the simulation temp directory.
+ * Resolves external .include, .lib, and pre_osdi/osdi files, staging files in the
+ * simulation temp directory so relative paths and paths with spaces work reliably.
+ *
+ * Note: ngspice-44.2 does NOT strip quotes around `pre_osdi` arguments, so we stage
+ * each .osdi into tmpDir and emit an unquoted basename (`pre_osdi model.osdi`).
+ * When `pre_osdi` is present, this function also ensures it runs inside a `.control`
+ * block with explicit ASCII `write output.raw` so batch mode produces output.raw.
  */
 function resolveDirectivesAndLibraries(
   netlist: string,
@@ -445,6 +548,7 @@ function resolveDirectivesAndLibraries(
 ): string {
   const appRoot = app ? app.getAppPath() : process.cwd()
   const resourcesPath = (process as any).resourcesPath || ''
+  const osdiDir = findBundledOsdiDirectory()
   const searchRoots = [
     workingDir,
     path.resolve(appRoot, 'models'),
@@ -453,13 +557,78 @@ function resolveDirectivesAndLibraries(
     resourcesPath,
     path.resolve(__dirname, '../../models'),
     path.resolve(__dirname, '../models'),
+    osdiDir,
     appRoot,
     process.cwd()
   ].filter(Boolean) as string[]
 
+  // Also include ASAP's managed userData device-models directory when available
+  try {
+    if (app && typeof app.getPath === 'function') {
+      const managedRoot = path.join(app.getPath('userData'), 'device-models')
+      if (fs.existsSync(managedRoot)) {
+        searchRoots.unshift(managedRoot)
+      }
+    }
+  } catch {}
+
+  const preOsdiStaged: string[] = []
+  let hasControlBlock = false
+  let hasWriteDirective = false
+  let hasEndControl = false
+
   const lines = netlist.split(/\r?\n/)
-  const resolvedLines = lines.map((line) => {
+  const intermediateLines: string[] = []
+
+  for (const line of lines) {
     const trimmed = line.trim()
+
+    if (/^\.control\b/i.test(trimmed)) hasControlBlock = true
+    if (/^\.endc\b/i.test(trimmed)) hasEndControl = true
+    if (/^write\s+/i.test(trimmed)) hasWriteDirective = true
+
+    // Match `pre_osdi <path>` or `osdi <path>` (with optional quotes)
+    const osdiMatch = trimmed.match(/^(?:pre_)?osdi\s+["']?([^"'\r\n]+?)["']?$/i)
+    if (osdiMatch) {
+      const rawPath = osdiMatch[1].trim()
+      let resolvedOsdi: string | null = null
+      if (path.isAbsolute(rawPath) && fs.existsSync(rawPath)) {
+        resolvedOsdi = rawPath
+      } else {
+        for (const root of searchRoots) {
+          const candidate = path.resolve(root, rawPath)
+          if (fs.existsSync(candidate)) {
+            resolvedOsdi = candidate
+            break
+          }
+        }
+      }
+
+      if (resolvedOsdi) {
+        // Stage with space-free filename inside tmpDir because ngspice pre_osdi rejects quotes
+        const safeBase = path.basename(resolvedOsdi).replace(/\s+/g, '_')
+        const dest = path.join(tmpDir, safeBase)
+        try {
+          if (!fs.existsSync(dest)) fs.copyFileSync(resolvedOsdi, dest)
+        } catch {}
+        if (!preOsdiStaged.includes(safeBase)) {
+          preOsdiStaged.push(safeBase)
+        }
+        // If already inside a .control block, emit in-place unquoted
+        if (hasControlBlock && !hasEndControl) {
+          intermediateLines.push(`pre_osdi ${safeBase}`)
+        }
+        continue
+      }
+
+      // Leave unquoted fallback if not found so ngspice emits a clear load diagnostic
+      if (hasControlBlock && !hasEndControl) {
+        intermediateLines.push(`pre_osdi ${rawPath.replace(/^["']|["']$/g, '')}`)
+      } else {
+        preOsdiStaged.push(rawPath.replace(/^["']|["']$/g, ''))
+      }
+      continue
+    }
 
     // Match .include or .inc
     const incMatch = trimmed.match(/^(\.(?:include|inc))\s+["']?([^"'\r\n]+?)["']?$/i)
@@ -467,8 +636,10 @@ function resolveDirectivesAndLibraries(
       const directive = incMatch[1]
       const rawPath = incMatch[2].trim()
       if (path.isAbsolute(rawPath) && fs.existsSync(rawPath)) {
-        return `${directive} "${rawPath.replace(/\\/g, '/')}"`
+        intermediateLines.push(`${directive} "${rawPath.replace(/\\/g, '/')}"`)
+        continue
       }
+      let found = false
       for (const root of searchRoots) {
         const candidate = path.resolve(root, rawPath)
         if (fs.existsSync(candidate)) {
@@ -476,9 +647,12 @@ function resolveDirectivesAndLibraries(
             const dest = path.join(tmpDir, path.basename(candidate))
             if (!fs.existsSync(dest)) fs.copyFileSync(candidate, dest)
           } catch {}
-          return `${directive} "${candidate.replace(/\\/g, '/')}"`
+          intermediateLines.push(`${directive} "${candidate.replace(/\\/g, '/')}"`)
+          found = true
+          break
         }
       }
+      if (found) continue
     }
 
     // Match .lib with optional entry/corner
@@ -488,8 +662,10 @@ function resolveDirectivesAndLibraries(
       const rawPath = libMatch[2].trim()
       const section = libMatch[3]?.trim() || ''
       if (path.isAbsolute(rawPath) && fs.existsSync(rawPath)) {
-        return `${directive} "${rawPath.replace(/\\/g, '/')}" ${section}`.trim()
+        intermediateLines.push(`${directive} "${rawPath.replace(/\\/g, '/')}" ${section}`.trim())
+        continue
       }
+      let found = false
       for (const root of searchRoots) {
         const candidate = path.resolve(root, rawPath)
         if (fs.existsSync(candidate)) {
@@ -497,15 +673,47 @@ function resolveDirectivesAndLibraries(
             const dest = path.join(tmpDir, path.basename(candidate))
             if (!fs.existsSync(dest)) fs.copyFileSync(candidate, dest)
           } catch {}
-          return `${directive} "${candidate.replace(/\\/g, '/')}" ${section}`.trim()
+          intermediateLines.push(`${directive} "${candidate.replace(/\\/g, '/')}" ${section}`.trim())
+          found = true
+          break
         }
       }
+      if (found) continue
     }
 
-    return line
-  })
+    intermediateLines.push(line)
+  }
 
-  return resolvedLines.join('\n')
+  // If pre_osdi directives were present outside a .control block, wrap them in one
+  // and ensure output.raw is written in ASCII format before exiting batch mode.
+  if (preOsdiStaged.length > 0 && !hasControlBlock) {
+    const endIdx = intermediateLines.findIndex((l) => /^\.end$/i.test(l.trim()))
+    const controlBlock = [
+      '.control',
+      ...preOsdiStaged.map((name) => `pre_osdi ${name}`),
+      'set filetype=ascii',
+      'run',
+      'write output.raw',
+      'quit',
+      '.endc'
+    ]
+    if (endIdx >= 0) {
+      intermediateLines.splice(endIdx, 0, ...controlBlock)
+    } else {
+      intermediateLines.push(...controlBlock)
+    }
+  } else if (hasControlBlock && preOsdiStaged.length > 0 && !hasWriteDirective) {
+    const endcIdx = intermediateLines.findIndex((l) => /^\.endc$/i.test(l.trim()))
+    if (endcIdx >= 0) {
+      const quitIdx = intermediateLines.findIndex(
+        (l, idx) => idx < endcIdx && /^quit$/i.test(l.trim())
+      )
+      const insertAt = quitIdx >= 0 ? quitIdx : endcIdx
+      intermediateLines.splice(insertAt, 0, 'set filetype=ascii', 'write output.raw')
+    }
+  }
+
+  return intermediateLines.join('\n')
 }
 
 /**

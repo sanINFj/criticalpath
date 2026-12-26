@@ -59,6 +59,8 @@ interface AiCircuitAssistantProps {
   isOpen: boolean
   onClose: () => void
   context: CircuitAiContext
+  initialPrompt?: string | null
+  onPromptConsumed?: () => void
 }
 
 const STORAGE_KEY_AI = 'criticalpath_ai_key'
@@ -127,7 +129,9 @@ function formatSessionDate(timestamp: number): string {
 export const AiCircuitAssistant: React.FC<AiCircuitAssistantProps> = ({
   isOpen,
   onClose,
-  context
+  context,
+  initialPrompt,
+  onPromptConsumed
 }) => {
   const [sessions, setSessions] = useState<AiChatSession[]>(() => {
     try {
@@ -191,6 +195,14 @@ export const AiCircuitAssistant: React.FC<AiCircuitAssistantProps> = ({
   const [showHistory, setShowHistory] = useState(false)
   const [searchHistoryQuery, setSearchHistoryQuery] = useState('')
   const [inputText, setInputText] = useState('')
+
+  // Pre-fill prompt when triggered from Device Models Workbench ("Ask AI")
+  useEffect(() => {
+    if (isOpen && initialPrompt && initialPrompt.trim()) {
+      setInputText(initialPrompt)
+      onPromptConsumed?.()
+    }
+  }, [isOpen, initialPrompt, onPromptConsumed])
   const [isLoading, setIsLoading] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
